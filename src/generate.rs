@@ -599,13 +599,16 @@ fn generate_recursive(
         return Ok(());
     }
 
-    let bond_idx = independent_indices[depth];
+    // Iterate outermost from the last bond down to the first bond so that
+    // the first bond specified in the .rp file varies first in the trajectory.
+    let pos = independent_indices.len() - 1 - depth;
+    let bond_idx = independent_indices[pos];
     let angles = &angle_sets[bond_idx];
 
     if angles.is_empty() {
         // No angles for this bond (e.g., it's synchronous)
-        current_combination[depth] = 0.0;
-        current_bond_indices[depth] = 0;
+        current_combination[pos] = 0.0;
+        current_bond_indices[pos] = 0;
 
         generate_recursive(
             depth + 1,
@@ -624,8 +627,8 @@ fn generate_recursive(
         )?;
     } else {
         for (angle_idx, &angle) in angles.iter().enumerate() {
-            current_combination[depth] = angle;
-            current_bond_indices[depth] = angle_idx;
+            current_combination[pos] = angle;
+            current_bond_indices[pos] = angle_idx;
 
             generate_recursive(
                 depth + 1,
@@ -927,10 +930,13 @@ fn generate_scanning_recursive(
         return Ok(());
     }
 
-    let (steps, _step_size) = scanning_params[depth];
+    // Iterate outermost from the last scanning bond down to the first so that
+    // the first bond specified in the .rp file varies first in the trajectory.
+    let pos = scanning_bonds.len() - 1 - depth;
+    let (steps, _step_size) = scanning_params[pos];
 
     for step in 0..steps {
-        current_steps[depth] = step;
+        current_steps[pos] = step;
 
         generate_scanning_recursive(
             depth + 1,
