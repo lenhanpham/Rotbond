@@ -2962,8 +2962,15 @@ fn find_dihedral_reference_atoms(
     adjacency_list: &[Vec<usize>],
     atoms: &[Atom],
 ) -> Option<(usize, usize)> {
-    // Find atom A: bonded to atom1, in fragment1, longest backbone, not H
-    let atom_a = find_backbone_reference_atom(atom1, atom2, fragment1, adjacency_list, atoms)?;
+    // Exclude atoms in fragment2 when picking atom A so A stays fixed during rotation
+    let fixed_fragment1: Vec<usize> = fragment1
+        .iter()
+        .copied()
+        .filter(|a| !fragment2.contains(a))
+        .collect();
+
+    // Find atom A: bonded to atom1, in fixed_fragment1, longest backbone, not H
+    let atom_a = find_backbone_reference_atom(atom1, atom2, &fixed_fragment1, adjacency_list, atoms)?;
 
     // Find atom B: bonded to atom2, in fragment2, longest backbone, not H
     let atom_b = find_backbone_reference_atom(atom2, atom1, fragment2, adjacency_list, atoms)?;
@@ -3167,6 +3174,17 @@ fn calculate_backbone_chain_length(
 /// );
 /// println!("Need {:.2}° bond rotation for target dihedral", bond_rotation);
 /// ```
+/// Wraps an angle in degrees into the canonical range `(-180.0, 180.0]`.
+fn wrap_angle_180(angle: f64) -> f64 {
+    let mut wrapped = angle % 360.0;
+    if wrapped > 180.0 {
+        wrapped -= 360.0;
+    } else if wrapped <= -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
 fn find_bond_rotation_for_dihedral(
     atoms: &[Atom],
     fragment: &[usize],
@@ -3177,16 +3195,8 @@ fn find_bond_rotation_for_dihedral(
     current_dihedral: f64,
     target_dihedral: f64,
 ) -> f64 {
-    let desired_change = target_dihedral - current_dihedral;
-
-    // Normalize desired change to [-180, 180] range (proper angle wrapping)
-    let mut normalized_change = desired_change;
-    while normalized_change > 180.0 {
-        normalized_change -= 360.0;
-    }
-    while normalized_change <= -180.0 {
-        normalized_change += 360.0;
-    }
+    // Normalize desired change to (-180, 180] range
+    let normalized_change = wrap_angle_180(target_dihedral - current_dihedral);
 
     // Start with 1:1 assumption (bond rotation = dihedral change)
     let mut bond_rotation = normalized_change;
@@ -3213,23 +3223,17 @@ fn find_bond_rotation_for_dihedral(
             &test_atoms[atom_b],
         );
 
-        let mut achieved_change = achieved_dihedral - current_dihedral;
+        let achieved_change = wrap_angle_180(achieved_dihedral - current_dihedral);
 
-        // Normalize achieved change to match normalized_change range
-        while achieved_change > 180.0 {
-            achieved_change -= 360.0;
-        }
-        while achieved_change <= -180.0 {
-            achieved_change += 360.0;
-        }
+        // Compute shortest signed angular residual mod 360° so ±180° never
+        // produces a spurious 360° error across the branch cut.
+        let residual = wrap_angle_180(normalized_change - achieved_change);
 
-        let error = (achieved_change - normalized_change).abs();
-
-        if error < TOLERANCE {
+        if residual.abs() < TOLERANCE {
             return bond_rotation;
         }
 
-        // Estimate derivative using finite difference
+        // Estimate derivative using finite difference with wrapped delta
         let mut test_atoms_deriv = atoms.to_vec();
         rotate_fragment_simple(
             &mut test_atoms_deriv,
@@ -3246,34 +3250,18 @@ fn find_bond_rotation_for_dihedral(
             &test_atoms_deriv[atom_b],
         );
 
-        let mut change_plus_eps = dihedral_plus_eps - current_dihedral;
-
-        // Normalize derivative change
-        while change_plus_eps > 180.0 {
-            change_plus_eps -= 360.0;
-        }
-        while change_plus_eps <= -180.0 {
-            change_plus_eps += 360.0;
-        }
-
-        let derivative = (change_plus_eps - achieved_change) / DERIVATIVE_EPSILON;
+        let delta_dihedral = wrap_angle_180(dihedral_plus_eps - achieved_dihedral);
+        let derivative = delta_dihedral / DERIVATIVE_EPSILON;
 
         // Newton-like update with derivative
         if derivative.abs() > 0.01 {
-            let correction = (normalized_change - achieved_change) / derivative;
-            bond_rotation += correction;
+            let correction = residual / derivative;
+            bond_rotation = wrap_angle_180(bond_rotation + correction);
         } else {
-            // Fallback to simple correction when derivative is too small
-            if achieved_change.abs() > 0.001 {
-                let correction_factor = normalized_change / achieved_change;
-                bond_rotation *= correction_factor;
-            } else {
-                bond_rotation *= 1.5; // Small increase
-            }
+            // Dihedral is insensitive to rotation (e.g., collinear reference atoms);
+            // fall back directly to the requested geometric rotation angle.
+            return normalized_change;
         }
-
-        // Clamp to reasonable range to prevent runaway
-        bond_rotation = bond_rotation.clamp(-360.0, 360.0);
     }
 
     bond_rotation

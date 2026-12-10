@@ -976,10 +976,11 @@ fn extract_atom_pairs_from_rp(
     let mut atom_pairs = Vec::new();
 
     for line in contents.lines() {
-        let line = line.trim();
+        // Strip inline comments first to match parse_rotation_file
+        let line = line.split('#').next().unwrap_or(line).trim();
 
-        // Skip empty lines and comments
-        if line.is_empty() || line.starts_with('#') {
+        // Skip empty lines
+        if line.is_empty() {
             continue;
         }
 
@@ -990,7 +991,11 @@ fn extract_atom_pairs_from_rp(
         }
 
         // Skip configuration parameters
-        if line.starts_with("bond_factor") || line.starts_with("skip_factor") {
+        if line.starts_with("bond_factor")
+            || line.starts_with("skip_factor")
+            || line.starts_with("maxgen")
+            || line.starts_with("autoconfirm")
+        {
             continue;
         }
 
@@ -1002,27 +1007,24 @@ fn extract_atom_pairs_from_rp(
             continue;
         }
 
-        // Check if this is a valid rotation specification or manual bond
-        // Valid lines are:
+        // Manual bond definitions are not rotation specifications
+        if parts[1] == "bond" || parts[1] == "nobond" {
+            continue;
+        }
+
+        // Valid rotation lines are:
         // - atom1-atom2 eXX (step-based)
         // - atom1-atom2 X Y Z (explicit angles)
         // - atom1-atom2 syn N (synchronous)
-        // - atom1-atom2 bond (manual bond)
-        // - atom1-atom2 nobond (manual bond removal)
-
-        let is_rotation_or_bond = if parts[1] == "syn" || parts[1] == "bond" || parts[1] == "nobond"
-        {
-            // Synchronous or manual bond - valid
+        let is_rotation = if parts[1] == "syn" {
             parts.len() >= 3
         } else if parts[1].starts_with('e') {
-            // Step-based rotation - valid
             true
         } else {
-            // Explicit angles or manual bond - check if all remaining parts are numbers
             parts[1..].iter().all(|p| p.parse::<f64>().is_ok())
         };
 
-        if is_rotation_or_bond {
+        if is_rotation {
             let atom1 = atom_pair[0].parse::<usize>()?;
             let atom2 = atom_pair[1].parse::<usize>()?;
             atom_pairs.push((atom1, atom2));
